@@ -119,6 +119,8 @@ public enum Keys {
     /// default: the window exists to be dropped on, not configured.
     public static let dropWindowOptionsExpanded = "dropWindowOptionsExpanded"
     public static let dropWindowFormat = "dropWindowFormat"
+    /// Set while Quick Compress writes gz, zst or tar instead of `dropWindowFormat`.
+    public static let dropWindowStreamFormat = "dropWindowStreamFormat"
     /// The one level Quick Compress kept for every format before it remembered
     /// its settings per format. Read to carry that choice over.
     public static let dropWindowLevel = "dropWindowLevel"

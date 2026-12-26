@@ -55,6 +55,7 @@ final class DropWindowController {
     /// write) drivable from a script without a real drag.
     @discardableResult
     func compress(files: [URL]) -> DropJob? {
+        if let stream = options.stream { return compressor.compress(files: files, as: stream) }
         guard let compression = options.compressionOptions else {
             log.notice("Compress refused — the password has a problem")
             return nil
@@ -128,7 +129,9 @@ final class DropWindowController {
                 self?.panel?.level = floats ? .floating : .normal
             }
         }
-            .padding(.trailing, 12))
+            .padding(.trailing, 12)
+            // room for the longest format: this frame is measured only once
+            .frame(minWidth: 130, alignment: .trailing))
         controlsView.frame.size = controlsView.fittingSize
         controls.view = controlsView
         panel.addTitlebarAccessoryViewController(controls)

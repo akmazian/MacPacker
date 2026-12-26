@@ -179,6 +179,9 @@ struct HomeView: View {
     private func handleCompressDrop(_ providers: [NSItemProvider]) {
         let options = quickCompressOptions.startPageOptions
         let compressor = self.compressor
+        if let stream = quickCompressOptions.stream {
+            return loadDroppedFileURLs(from: providers) { compressor.compress(files: $0, as: stream) }
+        }
         loadDroppedFileURLs(from: providers) { urls in
             log.notice("Start page compress drop", context: ["files": "\(urls.count)"])
             compressor.compress(files: urls, options: options)

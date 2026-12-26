@@ -157,7 +157,7 @@ public class ArchiveState: ObservableObject {
     // UI State
     @Published private(set) public var isBusy: Bool = false
     @Published private(set) public var statusText: String? = nil
-    @Published private(set) public var progress: Int? = nil
+    @Published internal(set) public var progress: Int? = nil
     @Published private(set) public var error: String? = nil
     /// Why the last `open(url:)` failed, for the window to show.
     ///

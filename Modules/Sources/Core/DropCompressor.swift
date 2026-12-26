@@ -125,6 +125,39 @@ public final class DropCompressor: ObservableObject {
         return job
     }
 
+    /// Compresses `files` to gz, zst or tar next to them, on the same terms: the
+    /// folder grant, a row with progress, and a new name rather than an overwrite.
+    @discardableResult
+    public func compress(files: [URL], as format: StreamFormat) -> DropJob? {
+        guard let first = files.first else { return nil }
+        let folder = first.deletingLastPathComponent()
+        let state = ArchiveState(catalog: catalog, engineSelector: engineSelector)
+        let job = DropJob(name: StreamCompressor.name(files, as: format, in: folder), state: state)
+        jobs.append(job)
+        if jobs.count > maxJobs { jobs.removeFirst(jobs.count - maxJobs) }
+        log.info("Drop compress starting", context: ["files": "\(files.count)", "format": format.rawValue])
+
+        job.task = Task {
+            guard await folderAccess(first) else { return finish(job, .denied) }
+            let accessed = files.filter { $0.startAccessingSecurityScopedResource() }
+            defer { accessed.forEach { $0.stopAccessingSecurityScopedResource() } }
+            do {
+                let work: @Sendable () throws -> [URL] = {
+                    try StreamCompressor.compress(files, as: format, in: folder) { percent in
+                        Task { @MainActor in state.progress = percent }
+                    }
+                }
+                let written = try await Sandbox.access(url: first) { try await runBlocking(work) }
+                log.info("Drop compress finished", context: ["files": "\(written.count)"])
+                finish(job, .done(written[0]))
+            } catch {
+                log.error("Drop compress failed", context: ["error": "\(error)"])
+                finish(job, .failed(error.localizedDescription))
+            }
+        }
+        return job
+    }
+
     /// A job's own `@Published` reaches its row but not the view that decides which
     /// rows to show, so the compressor republishes too — otherwise a finished
     /// archive keeps its row forever.

@@ -22,15 +22,17 @@ enum CompressDropIcon {
 }
 
 /// Borderless: in a small glass panel the button chrome is louder than the choice.
-/// The label is only ever "zip" or "7z", never translated, so its width is fixed.
+/// The labels are file extensions, never translated, so its width is fixed.
 struct CompressFormatMenu: View {
     @ObservedObject var options: ArchiveSaveOptions
 
     var body: some View {
         Menu {
-            Picker(selection: $options.format) {
-                Text(verbatim: "zip").tag(CompressionOptions.Format.zip)
-                Text(verbatim: "7z").tag(CompressionOptions.Format.sevenZ)
+            Picker(selection: selection) {
+                Text(verbatim: "zip").tag(CompressionOptions.Format.zip.rawValue)
+                Text(verbatim: "7z").tag(CompressionOptions.Format.sevenZ.rawValue)
+                Divider()
+                ForEach(StreamFormat.allCases, id: \.self) { Text(verbatim: $0.rawValue).tag($0.rawValue) }
             } label: {
                 // No label at all. Two entries called "zip" and "7z" need no
                 // heading above them, and a string that is never rendered still
@@ -41,7 +43,7 @@ struct CompressFormatMenu: View {
             .labelsHidden()
         } label: {
             // a quiet capsule: borderless alone read as a label, not a control
-            Text(verbatim: options.format.rawValue.uppercased())
+            Text(verbatim: selection.wrappedValue.uppercased())
                 .font(.system(size: 12, weight: .semibold))
                 .kerning(0.3)
         }
@@ -50,6 +52,16 @@ struct CompressFormatMenu: View {
         .padding(.horizontal, 7)
         .padding(.vertical, 3)
         .background(Capsule().fill(Color.primary.opacity(0.08)))
+    }
+
+    /// By extension, which tells the two kinds of format apart.
+    private var selection: Binding<String> {
+        Binding {
+            options.stream?.rawValue ?? options.format.rawValue
+        } set: { name in
+            options.stream = StreamFormat(rawValue: name)
+            if let format = CompressionOptions.Format(rawValue: name) { options.format = format }
+        }
     }
 }
 

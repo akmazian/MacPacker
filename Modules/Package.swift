@@ -594,7 +594,8 @@ let package = Package(
         .package(url: "https://github.com/tsolomko/BitByteData.git", from: "2.0.0"),
         .package(url: "https://github.com/tsolomko/SWCompression.git", from: "4.8.0"),
         .package(url: "https://github.com/tailbeat/TailBeatKit.git", from: "0.13.0"),
-        .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.5.0")
+        .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.5.0"),
+        .package(url: "https://github.com/facebook/zstd.git", from: "1.5.7")
     ],
     targets: [
         .target(
@@ -604,7 +605,8 @@ let package = Package(
                 "BitByteData",
                 "SWCompression",
                 .product(name: "tb", package: "TailBeatKit"),
-                "Swift7zip"
+                "Swift7zip",
+                .product(name: "libzstd", package: "zstd")
             ],
             resources: [
                 .copy("Formats/Catalog.json")

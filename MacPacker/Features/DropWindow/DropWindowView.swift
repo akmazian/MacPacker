@@ -30,22 +30,26 @@ struct DropWindowView: View {
         VStack(spacing: 0) {
             dropTarget
             if !visibleJobs.isEmpty { jobRows }
-            Divider().opacity(0.5)
-            optionsBar
-            // Always built, collapsed to zero height — a control inserted
-            // mid-animation flashes its opaque backing before it picks up the
-            // window's vibrancy. No animation: the window resizes instantly and
-            // anything easing here runs against it.
-            optionsPanel
-                .frame(height: optionsExpanded ? nil : 0, alignment: .top)
-                .clipped()
-                .opacity(optionsExpanded ? 1 : 0)
-                .allowsHitTesting(optionsExpanded)
+            // gz, zst and tar have no options, and a password left in these
+            // must not look as if it applied
+            if options.stream == nil {
+                Divider().opacity(0.5)
+                optionsBar
+                // Always built, collapsed to zero height — a control inserted
+                // mid-animation flashes its opaque backing before it picks up the
+                // window's vibrancy. No animation: the window resizes instantly and
+                // anything easing here runs against it.
+                optionsPanel
+                    .frame(height: optionsExpanded ? nil : 0, alignment: .top)
+                    .clipped()
+                    .opacity(optionsExpanded ? 1 : 0)
+                    .allowsHitTesting(optionsExpanded)
+            }
         }
         // clears the titlebar, which `.fullSizeContentView` runs the content under
         .padding(.top, 28)
         // wide enough for the options while they are open, narrow again after
-        .frame(width: optionsExpanded ? 420 : 300)
+        .frame(width: optionsExpanded && options.stream == nil ? 420 : 300)
         .background(WindowDragArea(canMove: true))
         // The drag lights the whole window — the window *is* the target. One fill
         // whose opacity animates, never two fills swapped: swapping the shape
@@ -155,6 +159,10 @@ struct DropWindowView: View {
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
         // taken when it lands: changing the options while it is written does not
         // change this archive
+        if let stream = options.stream {
+            loadDroppedFileURLs(from: providers) { compressor.compress(files: $0, as: stream) }
+            return true
+        }
         guard let compression = options.compressionOptions else {
             log.notice("Drop refused — the password has a problem")
             optionsExpanded = true

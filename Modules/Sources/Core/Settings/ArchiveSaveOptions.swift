@@ -83,6 +83,11 @@ public final class ArchiveSaveOptions: ObservableObject {
             autosave()
         }
     }
+    /// Quick Compress only: gz, zst or tar in place of `format`. They have no
+    /// options, so none of the settings below apply while one is picked.
+    @Published public var stream: StreamFormat? {
+        didSet { defaults.set(stream?.rawValue, forKey: Keys.dropWindowStreamFormat) }
+    }
     @Published public var level: UInt32 = 5 { didSet { autosave() } }
     /// `nil` is the format's own choice: Deflate for zip, LZMA2 for 7z.
     @Published public var method: Method? = nil {
@@ -127,6 +132,9 @@ public final class ArchiveSaveOptions: ObservableObject {
         }
         let format = defaults.string(forKey: storage.formatKey).flatMap(Format.init(rawValue:)) ?? .newArchive
         self.format = format
+        if storage == .quickCompress {
+            stream = defaults.string(forKey: Keys.dropWindowStreamFormat).flatMap(StreamFormat.init(rawValue:))
+        }
         apply(remembered[format] ?? Remembered())
     }
 
