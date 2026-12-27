@@ -105,6 +105,14 @@ public final class DropCompressor: ObservableObject {
                 return
             }
 
+            // No window shows what went in, so a file left out would go unnoticed.
+            do {
+                try StreamError.checkNames(files)
+            } catch {
+                finish(job, .failed(error.localizedDescription))
+                return
+            }
+
             // after the grant: the panel may have been up a while
             let destination = CompressDestination.unique(named: name, in: folder)
 

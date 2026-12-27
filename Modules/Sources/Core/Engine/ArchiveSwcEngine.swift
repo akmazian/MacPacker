@@ -66,16 +66,9 @@ final actor ArchiveSwcEngine: ArchiveEngine {
 
         // blocking decompression — keep it off the cooperative pool
         return try await runBlocking {
-            if let data = try? Data(contentsOf: url, options: .mappedIfSafe) {
-                let decompressedData = try LZ4.decompress(data: data)
-
-                FileManager.default.createFile(atPath: extractedFilePathName.path, contents: decompressedData)
-
-                let urlsByItemID: [UUID: URL] = [UUID(): extractedFilePathName]
-                return ArchiveExtractionResult(urlsByItemID: urlsByItemID)
-            }
-
-            throw ArchiveError.extractionFailed("Swc engine: Could not decompress archive")
+            try Self.decompress(url, to: extractedFilePathName)
+            let urlsByItemID: [UUID: URL] = [UUID(): extractedFilePathName]
+            return ArchiveExtractionResult(urlsByItemID: urlsByItemID)
         }
     }
     
@@ -88,19 +81,20 @@ final actor ArchiveSwcEngine: ArchiveEngine {
         let extractedFileName = stripFileExtension(sourceFileName)
         let extractedFilePathName = destination.appendingPathComponent(extractedFileName, isDirectory: false)
         
-        do {
-            // blocking decompression — keep it off the cooperative pool
-            try await runBlocking {
-                if let data = try? Data(contentsOf: url, options: .mappedIfSafe) {
-                    let decompressedData = try LZ4.decompress(data: data)
+        // blocking decompression — keep it off the cooperative pool
+        try await runBlocking {
+            try Self.decompress(url, to: extractedFilePathName)
+        }
+    }
 
-                    FileManager.default.createFile(atPath: extractedFilePathName.path, contents: decompressedData)
-                } else {
-                    log.error("Could not decompress archive")
-                }
-            }
-        } catch {
-            log.error(error.localizedDescription)
+    /// Every frame: a file that was appended to, or compressed in parts, has several.
+    private static func decompress(_ url: URL, to destination: URL) throws {
+        do {
+            let frames = try LZ4.multiDecompress(data: Data(contentsOf: url, options: .mappedIfSafe))
+            try Data(frames.joined()).write(to: destination)
+        } catch let error as DataError {
+            log.error("Could not decompress archive", context: ["error": "\(error)"])
+            throw ArchiveError.extractionFailed("\(url.lastPathComponent) is damaged or incomplete")
         }
     }
     

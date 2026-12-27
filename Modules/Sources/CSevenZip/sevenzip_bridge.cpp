@@ -11,6 +11,7 @@
 #include <string>
 #include <deque>
 #include <vector>
+#include <map>
 #include <set>
 #include <unordered_map>
 #include <sys/stat.h>
@@ -429,6 +430,16 @@ HRESULT sz_open_stream(
     return S_FALSE;
 }
 
+/// `sourceName`'s file name less its extension.
+static UString nameFromSource(const UString &sourceName) {
+    const UString name = ExtractFileNameFromPath(sourceName);
+    const int dot = name.ReverseFind_Dot();
+    // no extension to drop: 7-Zip's `~` keeps the entry from taking the archive's name
+    UString path = dot > 0 ? name.Left((unsigned)dot) : name + L'~';
+    path.TrimRight();
+    return path;
+}
+
 /// The path of entry `index`, or for an entry without one the name 7-Zip's own
 /// client gives it: `sourceName`'s file name less its extension, so
 /// `notes.txt.xz` holds `notes.txt`. bzip2, xz, lzma and compress store no
@@ -448,12 +459,7 @@ static UString entryPath(IInArchive *archive, UInt32 index, const UString &sourc
     // ponytail: 7-Zip's client also gives a `tgz`, `txz`, ... back its `.tar` and
     // appends the entry's kpidExtension (GetDefaultName2, GetItem_DefaultPath).
     // A compound lists its tar, not this level; add them once a listing needs them.
-    const UString name = ExtractFileNameFromPath(sourceName);
-    const int dot = name.ReverseFind_Dot();
-    // no extension to drop: 7-Zip's `~` keeps the entry from taking the archive's name
-    UString path = dot > 0 ? name.Left((unsigned)dot) : name + L'~';
-    path.TrimRight();
-    return path;
+    return nameFromSource(sourceName);
 }
 
 /// The modification time an archive gives an entry.
@@ -624,9 +630,34 @@ public:
     /// the directory's own contents.
     std::vector<std::pair<std::string, EntryTime>> directoryTimes;
 
+    /// One like this that writes to `destDir`.
+    CExtractCallback *sibling(const FString &destDir) const {
+        return new CExtractCallback(_archive, _sourceName, _decodedPaths, destDir,
+                                    _password, _hasPassword, _progress, _progressContext);
+    }
+
     void foldSidecars();
 
+    /// A hard link of the archive: the entry, where it goes, and the path below
+    /// the destination of the entry that holds its data.
+    struct HardLink {
+        UInt32 index;
+        std::string path;
+        std::string target;
+    };
+    /// In the order the archive has them, so one that links to another comes
+    /// after it.
+    std::vector<HardLink> hardLinks;
+    /// Makes those whose data was extracted, and returns the rest.
+    std::vector<HardLink> makeHardLinks();
+    /// Puts `source`, a file outside the destination, where `link` goes.
+    bool copyHardLink(const HardLink &link, const std::string &source);
+
 private:
+    /// Which of `hardLinks` a path is waiting for: an entry of the same path
+    /// that comes later replaces the link.
+    std::map<std::string, size_t> _pendingLinks;
+
     /// Creates `dir` and records the levels that did not exist beforehand.
     /// CreateComplexDir is mkdir -p: it reports success on a directory that was
     /// already there, so only a probe before the call can tell ours from the
@@ -668,6 +699,27 @@ private:
 static std::string appleDoubleTargetPath(const std::string &path, size_t rootLen);
 static bool inSequesteredMirror(const std::string &path, size_t rootLen);
 
+/// `path` without what could lead it out of the destination (Zip-Slip). This
+/// logic lives in our bridge; we do not modify 7-Zip. Split on path separators
+/// (7-Zip's already-linked SplitPathToParts), then drop every "", ".", and ".."
+/// segment. A leading "/" produces a leading empty segment, so absolute paths
+/// are de-rooted too. The result is always relative.
+static UString sanitizedPath(const UString &path) {
+    UStringVector rawParts;
+    SplitPathToParts(path, rawParts);
+
+    UString safePath;
+    FOR_VECTOR (i, rawParts) {
+        const UString &part = rawParts[i];
+        if (part.IsEmpty() || part.IsEqualTo(".") || part.IsEqualTo(".."))
+            continue;
+        if (!safePath.IsEmpty())
+            safePath.Add_PathSepar();
+        safePath += part;
+    }
+    return safePath;
+}
+
 Z7_COM7F_IMF(CExtractCallback::GetStream(
     UInt32 index, ISequentialOutStream **outStream, Int32 askExtractMode))
 {
@@ -700,24 +752,7 @@ Z7_COM7F_IMF(CExtractCallback::GetStream(
     _archive->GetProperty(index, kpidIsDir, &propIsDir);
     bool isDir = (propIsDir.vt == VT_BOOL && propIsDir.boolVal != VARIANT_FALSE);
 
-    // Sanitize the archive-supplied entry path to prevent Zip-Slip / path
-    // traversal. This logic lives in our bridge; we do not modify 7-Zip. Split
-    // on path separators (7-Zip's already-linked SplitPathToParts), then drop
-    // every "", ".", and ".." segment. A leading "/" produces a leading empty
-    // segment, so absolute paths are de-rooted too. The rebuilt path is always
-    // relative and cannot escape _destDir.
-    UStringVector rawParts;
-    SplitPathToParts(filePath, rawParts);
-
-    UString safePath;
-    FOR_VECTOR (i, rawParts) {
-        const UString &part = rawParts[i];
-        if (part.IsEmpty() || part.IsEqualTo(".") || part.IsEqualTo(".."))
-            continue;
-        if (!safePath.IsEmpty())
-            safePath.Add_PathSepar();
-        safePath += part;
-    }
+    UString safePath = sanitizedPath(filePath);
     if (safePath.IsEmpty()) {
         // A folder with no path left is the destination itself -- the "./" a
         // tar of "." starts with. Nothing to create.
@@ -752,6 +787,20 @@ Z7_COM7F_IMF(CExtractCallback::GetStream(
         if (extractedPaths.count(path) != 0)
             directoryTimes.emplace_back(path, readEntryTime(_archive, index));
 
+        return S_OK;
+    }
+
+    // A hard link holds no data, only the path of the entry that does. Written
+    // as a file it would be an empty one, so it is made once the rest is there:
+    // see makeHardLinks().
+    _pendingLinks.erase(path);
+    NWindows::NCOM::CPropVariant propLink;
+    if (_archive->GetProperty(index, kpidHardLink, &propLink) == S_OK
+        && propLink.vt == VT_BSTR && propLink.bstrVal && propLink.bstrVal[0]) {
+        const UString target = sanitizedPath(UString(propLink.bstrVal));
+        const FString fsTarget = us2fs(target);
+        _pendingLinks[path] = hardLinks.size();
+        hardLinks.push_back({index, path, std::string(fsTarget.Ptr(), (size_t)fsTarget.Len())});
         return S_OK;
     }
 
@@ -1169,6 +1218,46 @@ Z7_COM7F_IMF(CExtractCallback::CryptoGetTextPassword(BSTR *password))
     return S_OK;
 }
 
+std::vector<CExtractCallback::HardLink> CExtractCallback::makeHardLinks() {
+    std::vector<HardLink> missing;
+    for (size_t i = 0; i < hardLinks.size(); i++) {
+        const HardLink &link = hardLinks[i];
+        const auto pending = _pendingLinks.find(link.path);
+        if (pending == _pendingLinks.end() || pending->second != i)
+            continue;
+        const std::string target = std::string(_destDir.Ptr(), (size_t)_destDir.Len()) + "/" + link.target;
+        if (target == link.path || extractedPaths.count(target) == 0) {
+            missing.push_back(link);
+            continue;
+        }
+        if (!clearWayTo(link.path))
+            continue;
+        createDirsRecordingNew(FString(link.path.substr(0, link.path.rfind('/')).c_str()));
+        unlink(link.path.c_str());
+        // Neither follows a symbolic link at `target`: it could lead anywhere.
+        // Not every volume has hard links, and there it becomes a copy.
+        if (linkat(AT_FDCWD, target.c_str(), AT_FDCWD, link.path.c_str(), 0) == 0 ||
+            copyfile(target.c_str(), link.path.c_str(), nullptr, COPYFILE_ALL | COPYFILE_NOFOLLOW) == 0)
+            extractedPaths.insert(link.path);
+        else
+            errorMessage = "Failed to create hard link";
+    }
+    hardLinks.clear();
+    _pendingLinks.clear();
+    return missing;
+}
+
+bool CExtractCallback::copyHardLink(const HardLink &link, const std::string &source) {
+    if (!clearWayTo(link.path))
+        return false;
+    createDirsRecordingNew(FString(link.path.substr(0, link.path.rfind('/')).c_str()));
+    unlink(link.path.c_str());
+    if (copyfile(source.c_str(), link.path.c_str(), nullptr, COPYFILE_ALL | COPYFILE_NOFOLLOW) != 0)
+        return false;
+    extractedPaths.insert(link.path);
+    return true;
+}
+
 /// Human-readable name for a NArchive::NExtract::NOperationResult value.
 static const char *describeOpResult(Int32 opRes) {
     using namespace NArchive::NExtract;
@@ -1186,12 +1275,79 @@ static const char *describeOpResult(Int32 opRes) {
     }
 }
 
+static int finishExtract(SZArchiveHandle *handle, CExtractCallback *callback, HRESULT hr, char **error_out);
+
+/// Fills in hard links extracted without the entries that hold their data:
+/// extracts those entries into a temporary folder, and copies them from there.
+/// Such an entry can be a hard link too, so this can come back here. It ends,
+/// because only entries before the link count, which is where tar and RAR put
+/// what a hard link stands for.
+static int extractLinkedData(SZArchiveHandle *handle, CExtractCallback *callback,
+                             const std::vector<CExtractCallback::HardLink> &links) {
+    IInArchive *archive = handle->activeArchive();
+    UInt32 last = 0;
+    std::map<std::string, UInt32> wanted;
+    for (const auto &link : links) {
+        wanted.emplace(link.target, 0);
+        last = std::max(last, link.index);
+    }
+    std::map<std::string, UInt32> found;
+    for (UInt32 i = 0; i < last; i++) {
+        const FString path = us2fs(sanitizedPath(entryPath(archive, i, handle->sourceName, handle->decodedPaths)));
+        const std::string key(path.Ptr(), (size_t)path.Len());
+        if (wanted.count(key) != 0)
+            found[key] = i;
+    }
+
+    std::set<UInt32> indices;
+    bool complete = true;
+    for (const auto &link : links) {
+        const auto target = found.find(link.target);
+        if (target != found.end() && target->second < link.index)
+            indices.insert(target->second);
+        else
+            complete = false;
+    }
+    if (indices.empty())
+        return SZ_EXTRACT_FAILED;
+
+    const char *tmp = getenv("TMPDIR");
+    std::string dir = (tmp && *tmp) ? tmp : "/tmp";
+    dir += "/MacPacker-XXXXXX";
+    if (!mkdtemp(&dir[0]))
+        return SZ_EXTRACT_FAILED;
+
+    auto *inner = callback->sibling(FString(dir.c_str()));
+    CMyComPtr<IArchiveExtractCallback> innerRef(inner);
+    const std::vector<UInt32> sorted(indices.begin(), indices.end());
+    const HRESULT hr = archive->Extract(sorted.data(), (UInt32)sorted.size(), 0, inner);
+    const int result = finishExtract(handle, inner, hr, nullptr);
+    if (result == SZ_EXTRACT_OK) {
+        for (const auto &link : links) {
+            const auto target = found.find(link.target);
+            if (target != found.end() && target->second < link.index)
+                complete = callback->copyHardLink(link, dir + "/" + link.target) && complete;
+        }
+    }
+    removefile(dir.c_str(), nullptr, REMOVEFILE_RECURSIVE);
+    return result != SZ_EXTRACT_OK ? result : complete ? SZ_EXTRACT_OK : SZ_EXTRACT_FAILED;
+}
+
 /// Turns an Extract() call plus the callback's recorded per-entry result into a
 /// bridge result code. Shared by all three sz_extract_* entry points so none of
 /// them can forget to look at the per-entry failures.
-static int finishExtract(CExtractCallback *callback, HRESULT hr, char **error_out) {
+static int finishExtract(SZArchiveHandle *handle, CExtractCallback *callback, HRESULT hr, char **error_out) {
     if (callback->aborted || hr == E_ABORT)
         return SZ_EXTRACT_ABORTED;
+
+    const std::vector<CExtractCallback::HardLink> missing = callback->makeHardLinks();
+    if (!missing.empty()) {
+        const int result = extractLinkedData(handle, callback, missing);
+        if (result == SZ_EXTRACT_ABORTED)
+            return result;
+        if (result != SZ_EXTRACT_OK && callback->errorMessage.empty())
+            callback->errorMessage = "The file a hard link stands for could not be extracted";
+    }
 
     // Every entry is on disk now, so a sidecar and the file it describes have
     // both landed whichever order the archive stored them in. Runs even when an
@@ -1493,6 +1649,15 @@ SZArchiveRef sz_open(const char *path, const char *password,
             level.format = innerFormat;
             handle->levels.push_back(level);
         }
+
+        // A gzip can hold the name its file had when it was compressed. The
+        // archive's own name goes first, as in gunzip: GSM1_barcodes.tsv.gz and
+        // GSM2_barcodes.tsv.gz can both hold "barcodes.tsv", and side by side the
+        // second would replace the first. A .tgz keeps the stored name, since
+        // its own doesn't say .tar.
+        if (handle->levels.size() == 1 && firstFormat == "gzip"
+            && fileExtension(handle->sourceName).IsEqualTo_Ascii_NoCase("gz"))
+            handle->decodedPaths[0] = nameFromSource(handle->sourceName);
 
         // Entry count comes from the innermost archive
         UInt32 numItems = 0;
@@ -1953,7 +2118,7 @@ int sz_extract_entry(SZArchiveRef archive, uint32_t index,
         const UInt32 indices[1] = { index };
         HRESULT hr = handle->activeArchive()->Extract(indices, 1, 0, callback);
 
-        return finishExtract(callback, hr, error_out);
+        return finishExtract(handle, callback, hr, error_out);
     } catch (...) {
         if (error_out) *error_out = strdup("Internal error during extraction");
         return -1;
@@ -1991,7 +2156,7 @@ int sz_extract_entries(SZArchiveRef archive, const uint32_t *indices,
         HRESULT hr = handle->activeArchive()->Extract(
             expanded.data(), (UInt32)expanded.size(), 0, callback);
 
-        return finishExtract(callback, hr, error_out);
+        return finishExtract(handle, callback, hr, error_out);
     } catch (...) {
         if (error_out) *error_out = strdup("Internal error during extraction");
         return SZ_EXTRACT_FAILED;
@@ -2022,7 +2187,7 @@ int sz_extract_all(SZArchiveRef archive, const char *dest_dir,
         HRESULT hr = handle->activeArchive()->Extract(
             nullptr, (UInt32)(Int32)-1, 0, callback);
 
-        return finishExtract(callback, hr, error_out);
+        return finishExtract(handle, callback, hr, error_out);
     } catch (...) {
         if (error_out) *error_out = strdup("Internal error during extraction");
         return SZ_EXTRACT_FAILED;

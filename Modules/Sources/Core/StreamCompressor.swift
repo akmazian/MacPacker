@@ -25,12 +25,23 @@ enum StreamError: LocalizedError {
     case compressionFailed
     case changed(String)
     case unreadable(String)
+    case sameName(String)
 
     var errorDescription: String? {
         switch self {
         case .compressionFailed: "The data could not be compressed."
         case .changed(let name): "\(name) changed while it was being compressed. Try again once nothing is writing to it."
         case .unreadable(let name): "\(name) could not be read."
+        case .sameName(let name): "Two of these are called \(name), and an archive can hold only one of them. Rename one and try again."
+        }
+    }
+
+    /// Throws when two of `urls` would get the same name at the top of an
+    /// archive, where the second would take the place of the first.
+    static func checkNames(_ urls: [URL]) throws {
+        var names = Set<String>()
+        for url in Set(urls.map(\.standardizedFileURL)) where !names.insert(url.lastPathComponent).inserted {
+            throw StreamError.sameName(url.lastPathComponent)
         }
     }
 }
@@ -43,6 +54,7 @@ enum StreamCompressor {
     static func compress(
         _ files: [URL], as format: StreamFormat, in folder: URL, progress: @escaping (Int) -> Void
     ) throws -> [URL] {
+        if !format.isSingleFile { try StreamError.checkNames(files) }
         let jobs: [(files: [Entry], format: StreamFormat, name: String)] = try outputs(files, format, folder).map {
             (try $0.files.flatMap { try entries($0, path: $0.lastPathComponent) }, $0.format, $0.name)
         }

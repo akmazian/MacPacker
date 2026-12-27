@@ -724,9 +724,9 @@ extension AllCoreTests {
             try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: tempDir) }
 
-            // This should hit the error path in extract(_:to:)
-            try await engine.extract(tempFile, to: tempDir, passwordResolver: { _ in nil })
-            // The engine catches errors internally and logs — doesn't throw
+            await #expect(throws: (any Error).self) {
+                try await engine.extract(tempFile, to: tempDir, passwordResolver: { _ in nil })
+            }
         }
     }
 
