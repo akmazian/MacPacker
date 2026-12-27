@@ -63,11 +63,6 @@ struct MacPackerApp: App {
                     Text(.supportMenuItem(Constants.appName))
                 }
             }
-#if !STORE
-            CommandGroup(after: .appInfo) {
-                CheckForUpdatesView(updater: appDelegate.updaterController.updater)
-            }
-#endif
             
             CommandGroup(replacing: .newItem) {
                 Button {

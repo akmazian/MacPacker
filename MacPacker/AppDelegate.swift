@@ -53,13 +53,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     override init() {
         log.notice("AppDelegate.init starting")
         #if !STORE
-        // The updater is not started here but once the app is in use as an
-        // app: see `startUpdateChecksIfInUse`.
-        // This is where you can also pass an updater delegate if you need one.
-        // `-DisableUpdateChecks YES` suppresses the automatic check — useful for
-        // scripted/automated launches (CI, screenshots) where a check dialog
-        // would interrupt.
-        let allowsUpdateChecks = !Self.isRunningInPreview && !LaunchParameters.disableUpdateChecks
+        // Never started: this fork is updated by its owner's weekly merge,
+        // not by upstream's releases.
+        let allowsUpdateChecks = false
         updaterController = SPUStandardUpdaterController(
             startingUpdater: false,
             updaterDelegate: updaterDelegate,

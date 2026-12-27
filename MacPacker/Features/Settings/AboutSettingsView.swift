@@ -8,11 +8,7 @@
 import SwiftUI
 
 struct AboutSettingsView: View {
-    @AppStorage("checkForUpdates") var checkForUpdates: SettingUpdateCheck = .automatically
-    @AppStorage("updateBetaChannelOn") var updateBetaChannelOn: Bool = false
-    
     @Environment(\.openURL) private var openURL
-    @EnvironmentObject private var appState: AppState
     
     var body: some View {
         VStack(alignment: .leading) {
@@ -31,41 +27,12 @@ struct AboutSettingsView: View {
                     }
                     
                     HStack {
-#if !STORE
-                        if let updaterController = appState.updaterController {
-                            CheckForUpdatesView(updater: updaterController.updater)
-                        }
-#endif
-                        
                         Button {
                             openURL(Constants.changelogURL)
                         } label: {
                             Text(.commonWhatsNew)
                         }
                     }
-                    
-#if !STORE
-                    VStack(alignment: .leading) {
-                        Toggle(isOn: Binding (
-                            get: { checkForUpdates == .automatically },
-                            set: { newValue in
-                                if newValue == true {
-                                    checkForUpdates = .automatically
-                                } else {
-                                    checkForUpdates = .manually
-                                }
-                            }
-                        )) {
-                            Text(.settingsAutomaticallyCheckForUpdates)
-                        }
-                        .toggleStyle(.checkbox)
-                        
-                        Toggle(.settingsIncludeBetaUpdates, isOn: $updateBetaChannelOn)
-                        .toggleStyle(.checkbox)
-                        .padding(.leading, 20)
-                        .disabled(checkForUpdates == .manually)
-                    }
-#endif
                     
                     Text(verbatim: "© 2023-2026 Stephan Arenswald")
                         .font(.footnote)
