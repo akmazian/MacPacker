@@ -172,6 +172,7 @@ public final class ArchiveOutlineController: NSViewController {
         outlineView.delegate = self
         outlineView.dataSource = self
         if features.contains(.dragOut) {
+            outlineView.setDraggingSourceOperationMask(.copy, forLocal: true)
             outlineView.setDraggingSourceOperationMask(.copy, forLocal: false)
         }
         if features.contains(.navigation) {
@@ -745,6 +746,14 @@ extension ArchiveOutlineController: NSOutlineViewDataSource, NSOutlineViewDelega
         }
     }
 
+    /// AppKit supplies exactly the rows that got a pasteboard writer, after
+    /// filtering out children of dragged folders. A local drop can use them
+    /// without asking Finder's promise delegate to write each entry separately.
+    public func outlineView(_ outlineView: NSOutlineView, draggingSession session: NSDraggingSession,
+                            willBeginAt screenPoint: NSPoint, forItems draggedItems: [Any]) {
+        self.outlineView.draggedItems = draggedItems.compactMap { $0 as? ArchiveItem }
+    }
+
     public func outlineView(_ outlineView: NSOutlineView, pasteboardWriterForItem item: Any) -> NSPasteboardWriting? {
         guard features.contains(.dragOut), let state, let item = item as? ArchiveItem else { return nil }
         // a row inside a folder dragged along comes with the folder (#251 C4)
@@ -771,7 +780,12 @@ extension ArchiveOutlineController: NSOutlineViewDataSource, NSOutlineViewDelega
     }
 
     public func outlineView(_ outlineView: NSOutlineView, draggingSession session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
-        for file in draggedFiles { file.dragEnded(dropped: operation != []) }
+        self.outlineView.draggedItems = []
+        endFileDrags(dropped: operation != [])
+    }
+
+    fileprivate func endFileDrags(dropped: Bool) {
+        for file in draggedFiles { file.dragEnded(dropped: dropped) }
         draggedFiles = []
     }
 
@@ -899,6 +913,26 @@ extension ArchiveOutlineController: NSOutlineViewDataSource, NSOutlineViewDelega
 /// features allow.
 public final class ArchiveOutlineView: NSOutlineView, NSMenuItemValidation {
     weak var controller: ArchiveOutlineController?
+    fileprivate var draggedItems: [ArchiveItem] = []
+
+    /// Only the source window can resolve these entries and their password requests.
+    public func draggedItems(in state: ArchiveState) -> [ArchiveItem] {
+        controller?.state === state ? draggedItems : []
+    }
+
+    /// What a row is dragged as: a file promise or, for an app, the file
+    /// itself (#477). A view that takes rows registers for these.
+    public static let draggedTypes = NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }
+        + [.archiveRow]
+
+    /// The dragged rows, for a drop that MacPacker extracts itself. Apps are
+    /// unpacked for Finder as the drag starts (#477); these copies are deleted.
+    public func takeDraggedItems(in state: ArchiveState) -> [ArchiveItem] {
+        let items = draggedItems(in: state)
+        if !items.isEmpty { controller?.endFileDrags(dropped: false) }
+        return items
+    }
+
     nonisolated(unsafe) private var keyMonitor: Any?
 
     deinit {
